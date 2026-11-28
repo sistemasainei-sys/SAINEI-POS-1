@@ -2922,7 +2922,7 @@ Object.assign(A,{
 
 /* ---------- Modo servidor: varias cajas en red ---------- */
 var SERVER=false,INFO=null,TOKEN='';
-var SYNC={dirty:false,rev:0,epoch:'',base:{},sing:{},pend:[],busy:false,err:'',lastBackup:null,q:false,pool:{},role:''};
+var SYNC={dirty:false,rev:0,epoch:'',base:{},sing:{},pend:[],busy:false,err:'',lastError:'',lastBackup:null,q:false,pool:{},role:''};
 var COLLS=['products','sales','clients','purchases','payments','expenses','shifts','moves','spay','budgets','suspendedSales'];
 var DELCOLL={products:1,clients:1};
 var SINGK=['shop','scale','print','scan','sec','check','loyaltyRedemptions','promotions'];
@@ -2985,10 +2985,21 @@ function demoSeed(){
   var sd=seed();state.products=sd.products;state.clients=sd.clients;state.moves=sd.moves;state.check.demoSeeded=true;return save();
 }
 function pullAll(){
-  SYNC.rev=0;SYNC.epoch='';SYNC.base={};SYNC.sing={};
+  SYNC.rev=0;SYNC.epoch='';SYNC.base={};SYNC.sing={};SYNC.err='';SYNC.lastError='';
   COLLS.forEach(function(c){state[c]=[];});
   SINGK.forEach(function(k){SYNC.sing[k]=stable(state[k]);});
-  saving=saving.then(function(){return syncOnce(false,true);});
+  // En el primer ingreso, esperar a que la lectura completa de SQLite quede confirmada.
+  // Reintentar fallos transitorios de arranque antes de mostrar un error al usuario.
+  var attempt=0;
+  function initialSync(){
+    attempt++;
+    return syncOnce(false,true).then(function(ok){
+      if(ok&&!SYNC.err)return true;
+      if(attempt<4)return new Promise(function(resolve){setTimeout(resolve,900);}).then(initialSync);
+      throw new Error(SYNC.lastError||'El servidor respondió, pero no pudo entregar los datos iniciales. Revisá el registro del servidor.');
+    });
+  }
+  saving=saving.then(initialSync);
   return saving;
 }
 function applyRemote(d){
@@ -3060,7 +3071,7 @@ function syncOnce(poll,full){
   }).catch(function(e){
     SYNC.dirty=true;
     if(e&&e.status===401){sessionLost();return false;}
-    if(!SYNC.err){SYNC.err='net';renderBanner();}
+    if(!SYNC.err){SYNC.err='net';}SYNC.lastError=(e&&e.message?String(e.message):'Error de red')+(e&&e.status?' (HTTP '+e.status+')':'');renderBanner();
     return false;
   });
 }
