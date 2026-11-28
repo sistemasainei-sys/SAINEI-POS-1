@@ -21,8 +21,50 @@ if not exist "%CLIENT_CONFIG%" (
 if exist "%CLIENT_CONFIG%" (
   set /p CLIENT_URL=<"%CLIENT_CONFIG%"
   if defined CLIENT_URL (
-    call :launch_app "!CLIENT_URL!"
-    exit /b 0
+    call :check_saved_url
+    if not errorlevel 1 (
+      call :launch_app "!CLIENT_URL!"
+      exit /b 0
+    )
+    rem Si la dirección guardada es local, recuperar el servidor automáticamente.
+    echo La conexion guardada no responde. Recuperando SAINEI POS...
+    echo !CLIENT_URL! | findstr /i /c:"localhost" /c:"127.0.0.1" >nul
+    if not errorlevel 1 (
+      start "" wscript.exe "%~dp0servidor-oculto.vbs"
+      for /L %%I in (1,1,40) do (
+        call :find_server
+        if defined PORT (
+          set "CLIENT_URL=http://localhost:!PORT!"
+          >"%CLIENT_CONFIG%" echo !CLIENT_URL!
+          call :launch_app "!CLIENT_URL!"
+          exit /b 0
+        )
+        ping -n 2 127.0.0.1 >nul
+      )
+      echo ERROR: SAINEI POS no pudo iniciar. No se modificaron los datos.
+      echo Revisa %LOCALAPPDATA%\SAINEI-POS\datos\servidor.log
+      pause
+      exit /b 3
+    )
+    rem Si es una caja cliente, buscar nuevamente el servidor en la red.
+    del "%CLIENT_CONFIG%" >nul 2>nul
+    powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0descubrir-servidor-sainei.ps1" > "%PORT_FILE%" 2>nul
+    if not errorlevel 1 (
+      set /p CLIENT_URL=<"%PORT_FILE%"
+      if defined CLIENT_URL (
+        >"%CLIENT_CONFIG%" echo !CLIENT_URL!
+        call :check_saved_url
+        if not errorlevel 1 (
+          call :launch_app "!CLIENT_URL!"
+          del "%PORT_FILE%" >nul 2>nul
+          exit /b 0
+        )
+      )
+    )
+    echo ERROR: No se encontro el servidor SAINEI POS en la red.
+    echo Verifica que la computadora principal este encendida y conectada.
+    pause
+    exit /b 4
   )
 )
 call :find_server
@@ -38,6 +80,10 @@ echo ERROR: SAINEI POS no respondio en los puertos 9000 a 9010.
 echo Revisa %LOCALAPPDATA%\SAINEI-POS\datos\servidor.log
 pause
 exit /b 3
+
+:check_saved_url
+powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "$u='!CLIENT_URL!'.TrimEnd('/');try{$r=Invoke-RestMethod -Uri ($u+'/api/ping') -TimeoutSec 3;if($r.service -eq 'SAINEI_POS' -and $r.server -eq $true){exit 0}}catch{};exit 1" >nul 2>&1
+exit /b %ERRORLEVEL%
 
 :find_server
 set "PORT="
